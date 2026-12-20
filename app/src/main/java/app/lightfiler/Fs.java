@@ -40,6 +40,7 @@ final class Fs {
         ctx = c;
         sp = c.getSharedPreferences("p", 0);
         primary = Environment.getExternalStorageDirectory();
+        rootMode = sp.getBoolean("root", false);
         scan();
     }
 
@@ -117,9 +118,47 @@ final class Fs {
         }
     }
 
+    // ---------- ROOT (su) ----------
+    /** ON のとき、通常の操作が失敗したら su 経由で mv/rm/mkdir/touch/cat を実行する */
+    boolean rootMode;
+
+    private static String q(File f) {
+        return "'" + f.getPath().replace("'", "'\\''") + "'";
+    }
+
+    boolean rootSh(String cmd) {
+        Process p = null;
+        try {
+            p = Runtime.getRuntime().exec("su");
+            OutputStream o = p.getOutputStream();
+            o.write((cmd + " 2>&1\nexit $?\n").getBytes("UTF-8"));
+            o.flush();
+            o.close();
+            InputStream in = p.getInputStream();
+            byte[] b = new byte[512];
+            while (in.read(b) >= 0) {
+                // 出力は捨てる(パイプ詰まり防止)
+            }
+            return p.waitFor() == 0;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (p != null) p.destroy();
+        }
+    }
+
+    boolean checkRoot() {
+        return rootSh("id");
+    }
+
     // ---------- 基本操作 ----------
 
     boolean delete(File f) {
+        File par = f.getParentFile();
+        if (rootMode && par != null && !par.canWrite()) {
+            rootSh("rm -r " + q(f));
+            return !f.exists();
+        }
         if (f.isDirectory()) {
             File[] c = f.listFiles();
             if (c != null) for (File x : c) delete(x);
@@ -138,6 +177,7 @@ final class Fs {
     boolean mkdir(File dir) {
         if (dir.exists()) return dir.isDirectory();
         if (dir.mkdir()) return true;
+        if (rootMode && rootSh("mkdir " + q(dir)) && dir.isDirectory()) return true;
         Uri pu = docUri(dir.getParentFile());
         if (pu != null) {
             try {
@@ -155,6 +195,7 @@ final class Fs {
             if (f.createNewFile()) return true;
         } catch (IOException ignored) {
         }
+        if (rootMode && rootSh("touch " + q(f)) && f.exists()) return true;
         Uri pu = docUri(f.getParentFile());
         if (pu != null) {
             try {
@@ -169,6 +210,7 @@ final class Fs {
     boolean rename(File f, String name) {
         File t = new File(f.getParentFile(), name);
         if (f.renameTo(t)) return true;
+        if (rootMode && rootSh("mv " + q(f) + " " + q(t)) && t.exists()) return true;
         Uri u = docUri(f);
         if (u != null) {
             try {
@@ -205,6 +247,10 @@ final class Fs {
             return;
         }
         p.file(src.getName());
+        if (rootMode && !dst.getParentFile().canWrite()) {
+            if (rootSh("cat " + q(src) + " > " + q(dst)) && dst.exists()) return;
+            throw new IOException("ROOTでコピーできません: " + dst.getName());
+        }
         InputStream in = new FileInputStream(src);
         try {
             OutputStream out = openOut(dst);
@@ -229,6 +275,24 @@ final class Fs {
 
     void move(File src, File dst, Prog p) throws IOException {
         if (src.renameTo(dst)) return;
+        // ROOT: mv はディレクトリエントリの付け替えだけなので瞬時
+        if (rootMode && rootSh("mv " + q(src) + " " + q(dst)) && dst.exists()) return;
+        // 同じSDカード内の移動: コピーせず SAF の移動命令を使う (Android 7.0+)
+        if (Build.VERSION.SDK_INT >= 24 && src.getName().equals(dst.getName())) {
+            File sr = rootOf(src), dr = rootOf(dst);
+            if (sr != null && sr.equals(dr)) {
+                Uri su = docUri(src);
+                Uri sParent = docUri(src.getParentFile());
+                Uri dParent = docUri(dst.getParentFile());
+                if (su != null && sParent != null && dParent != null) {
+                    try {
+                        if (DocumentsContract.moveDocument(ctx.getContentResolver(), su, sParent, dParent) != null)
+                            return;
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
         copy(src, dst, p);
         if (!delete(src)) throw new IOException("元ファイルを削除できません: " + src.getName());
     }
