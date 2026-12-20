@@ -1091,6 +1091,7 @@ public class MainActivity extends Activity {
         menu.add(0, 7, 7, "SDカード書込み許可");
         menu.add(0, 8, 8, "更新");
         menu.add(0, 9, 9, "上のフォルダ");
+        menu.add(0, 10, 10, "ROOT権限で操作").setCheckable(true);
         return true;
     }
 
@@ -1098,6 +1099,7 @@ public class MainActivity extends Activity {
     public boolean onPrepareOptionsMenu(Menu menu) {
         menu.findItem(2).setEnabled(!clip.isEmpty());
         menu.findItem(5).setChecked(showHidden);
+        menu.findItem(10).setChecked(fs.rootMode);
         return true;
     }
 
@@ -1137,6 +1139,9 @@ public class MainActivity extends Activity {
                 return true;
             case 9:
                 if (!goUp()) toast("これより上へは移動できません");
+                return true;
+            case 10:
+                toggleRoot();
                 return true;
         }
         return super.onOptionsItemSelected(mi);
@@ -1206,6 +1211,7 @@ public class MainActivity extends Activity {
 
     // ================= SDカード書込み許可 =================
     private boolean ensureWritable(File dir) {
+        if (fs.rootMode) return true;
         if (dir.canWrite() || fs.docUri(dir) != null) return true;
         if (fs.rootOf(dir) != null) askSd();
         else toast("このフォルダには書き込めません");
@@ -1446,6 +1452,25 @@ public class MainActivity extends Activity {
             sb.append(f.canWrite() ? "書込: 可" : "書込: 不可");
             new AlertDialog.Builder(MainActivity.this).setTitle(f.getName())
                     .setMessage(sb.toString()).setPositiveButton("OK", null).show();
+        });
+    }
+
+    private void toggleRoot() {
+        if (fs.rootMode) {
+            fs.rootMode = false;
+            sp.edit().putBoolean("root", false).apply();
+            toast("ROOT操作をOFFにしました");
+            return;
+        }
+        final boolean[] ok = new boolean[1];
+        runJob("ROOT権限を確認中", p -> ok[0] = fs.checkRoot(), () -> {
+            if (ok[0]) {
+                fs.rootMode = true;
+                sp.edit().putBoolean("root", true).apply();
+                toast("ROOT操作をONにしました(SDカードの書込み許可は不要になります)");
+            } else {
+                toast("ROOT権限を取得できませんでした。Superuser等で許可してください");
+            }
         });
     }
 
